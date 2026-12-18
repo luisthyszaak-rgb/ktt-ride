@@ -29,6 +29,7 @@
   <button id="btnConnect">Verbind Tacx (Bluetooth)</button>
   <button id="btnSim" class="sec">Testmodus (zonder Tacx)</button>
   <button id="btnReset" class="sec">Opnieuw starten</button>
+  <button id="btnCine" class="sec">Cinematic: aan</button>
   <label>Trainer-moeilijkheid: <span id="diffVal">50</span>%
     <input id="diff" type="range" min="0" max="100" value="50"></label>
   <label>Gewicht renner (kg): <input id="mass" type="number" value="75" style="width:60px"></label>
@@ -53,6 +54,11 @@
 <script type="module">
 import * as THREE from 'three';
 import { Sky } from 'three/addons/Sky.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 /* ---------------- ROUTE: Col de la KTT (fictieve alpenklim) ---------------- */
 const BASE = 650;                       // starthoogte (m)
@@ -105,15 +111,15 @@ const cam=new THREE.PerspectiveCamera(58,innerWidth/innerHeight,0.3,12000);
 
 // echte hemel (atmosferische verstrooiing) + zon
 const sky=new Sky(); sky.scale.setScalar(10000); scene.add(sky);
-const su=sky.material.uniforms; su.turbidity.value=4; su.rayleigh.value=1.2; su.mieCoefficient.value=0.004; su.mieDirectionalG.value=0.85;
-const sunDir=new THREE.Vector3().setFromSphericalCoords(1,THREE.MathUtils.degToRad(52),THREE.MathUtils.degToRad(140));
+const su=sky.material.uniforms; su.turbidity.value=6; su.rayleigh.value=1.6; su.mieCoefficient.value=0.004; su.mieDirectionalG.value=0.85;
+const sunDir=new THREE.Vector3().setFromSphericalCoords(1,THREE.MathUtils.degToRad(72),THREE.MathUtils.degToRad(150));
 su.sunPosition.value.copy(sunDir);
 const pmrem=new THREE.PMREMGenerator(renderer); const envScene=new THREE.Scene(); const sky2=new Sky(); sky2.scale.setScalar(1000);
 Object.keys(su).forEach(k=>sky2.material.uniforms[k].value=su[k].value); envScene.add(sky2);
 scene.environment=pmrem.fromScene(envScene).texture;
-scene.fog=new THREE.FogExp2(0xa9c4dc,0.0007);
-scene.add(new THREE.HemisphereLight(0xcfe3ff,0x3d4a2a,0.35));
-const sun=new THREE.DirectionalLight(0xfff1dc,3.2);
+scene.fog=new THREE.FogExp2(0xc9c3b8,0.0008);
+scene.add(new THREE.HemisphereLight(0xbcd2ff,0x4a3f2a,0.45));
+const sun=new THREE.DirectionalLight(0xffd29a,3.6);
 sun.castShadow=true; sun.shadow.mapSize.set(4096,4096); sun.shadow.bias=-0.0004; sun.shadow.normalBias=0.6;
 Object.assign(sun.shadow.camera,{left:-90,right:90,top:90,bottom:-90,near:1,far:800});
 scene.add(sun,sun.target);
@@ -287,6 +293,33 @@ const grassUniforms={uTime:{value:0}};
   p1.position.set(-4.3,3,0); p2.position.set(4.3,3,0); top.position.y=6.3; g.add(p1,p2,top); g.traverse(o=>o.castShadow=true);
   g.position.set(e.x,e.y,e.z); g.rotation.y=e.dir; scene.add(g); }
 
+
+/* ---------------- CINEMATIC NABEWERKING ---------------- */
+const composer=new EffectComposer(renderer); composer.setPixelRatio(Math.min(1.5,devicePixelRatio));
+composer.addPass(new RenderPass(scene,cam));
+const bloom=new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),0.35,0.6,0.85); composer.addPass(bloom);
+composer.addPass(new OutputPass());
+const grade=new ShaderPass({uniforms:{tDiffuse:{value:null},uTime:{value:0},uSpeed:{value:0}},
+ vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+ fragmentShader:`uniform sampler2D tDiffuse;uniform float uTime,uSpeed;varying vec2 vUv;
+  float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+  void main(){ vec2 c=vUv-.5; float r=dot(c,c);
+    float ca=0.0018+0.004*r; vec3 col=vec3(texture2D(tDiffuse,vUv+c*ca).r,texture2D(tDiffuse,vUv).g,texture2D(tDiffuse,vUv-c*ca).b);
+    // snelheidsvervaging aan de randen
+    vec3 blur=vec3(0.); for(int i=0;i<6;i++){ blur+=texture2D(tDiffuse,vUv-c*float(i)*0.006*uSpeed).rgb; } blur/=6.; col=mix(col,blur,smoothstep(0.05,0.35,r)*min(1.,uSpeed));
+    // filmische kleurgradering: warme hooglichten, koele schaduwen
+    float l=dot(col,vec3(.2126,.7152,.0722));
+    col=mix(col,vec3(l),-0.12);
+    col+=mix(vec3(-0.015,0.0,0.03),vec3(0.04,0.015,-0.03),smoothstep(0.1,0.8,l));
+    col=(col-0.5)*1.08+0.5;
+    col*=1.0-smoothstep(0.18,0.75,r)*0.55;           // vignet
+    col+= (h(vUv*vec2(1920.,1080.)+fract(uTime))-.5)*0.035; // filmkorrel
+    // cinemabalken
+    if(abs(vUv.y-.5)>0.455) col*=0.;
+    gl_FragColor=vec4(clamp(col,0.,1.),1.); }`});
+composer.addPass(grade);
+let cinematic=true;
+
 /* ---------------- RENNER ---------------- */
 // clubkleuren: pas hier aan
 const KTT_COLORS={jersey:0x1d4ed8, jersey2:0xffffff, bike:0xd62828, helmet:0xffffff};
@@ -410,6 +443,7 @@ async function sendGrade(grade){
 
 /* ---------------- UI ---------------- */
 document.getElementById('btnConnect').onclick=connectTrainer;
+document.getElementById('btnCine').onclick=e=>{ cinematic=!cinematic; e.target.textContent='Cinematic: '+(cinematic?'aan':'uit (sneller)'); };
 document.getElementById('btnSim').onclick=()=>{ state.mode='sim'; state.running=true; statusEl.innerHTML='🧪 Testmodus: <kbd>↑</kbd>/<kbd>↓</kbd> = ±10 watt'; };
 document.getElementById('btnReset').onclick=()=>{ Object.assign(state,{s:0,v:0,t:0,finished:false}); document.getElementById('finish').style.display='none'; };
 document.getElementById('diff').oninput=e=>{ document.getElementById('diffVal').textContent=e.target.value; lastGradeSent=null; };
@@ -439,8 +473,9 @@ function loop(now){
   if(now-lastSendT>1000){ lastSendT=now; sendGrade(r.grade); }
   me.position.set(r.x,r.y+0.05,r.z); me.rotation.y=r.dir; me.rotation.x=-Math.atan(r.grade);
   animateRider(me,state.cadence,state.v,dt); grassUniforms.uTime.value=now/1000;
-  const bx=r.x-Math.sin(r.dir)*6, bz=r.z-Math.cos(r.dir)*6, tgt=new THREE.Vector3(bx,Math.max(r.y-6*r.grade,terrainH(bx,bz))+2.4,bz);
-  camPos.lerp(tgt,camPos.lengthSq()?0.08:1); cam.position.copy(camPos); cam.lookAt(r.x,r.y+1.3,r.z);
+  const sw=Math.sin(now/2300)*0.9, bx=r.x-Math.sin(r.dir)*4.6+Math.cos(r.dir)*sw, bz=r.z-Math.cos(r.dir)*4.6-Math.sin(r.dir)*sw, tgt=new THREE.Vector3(bx,Math.max(r.y-4.6*r.grade,terrainH(bx,bz))+1.55+Math.sin(now/1700)*0.08,bz);
+  cam.fov+=((58+state.v*0.9)-cam.fov)*0.05; cam.updateProjectionMatrix();
+  camPos.lerp(tgt,camPos.lengthSq()?0.08:1); cam.position.copy(camPos); cam.lookAt(r.x+Math.sin(r.dir)*3,r.y+1.15+3*r.grade,r.z+Math.cos(r.dir)*3);
   sun.position.set(r.x+sunDir.x*400,r.y+sunDir.y*400,r.z+sunDir.z*400); sun.target.position.set(r.x,r.y,r.z);
   document.getElementById('pw').textContent=Math.round(state.power);
   document.getElementById('cad').textContent=Math.round(state.cadence);
@@ -449,7 +484,8 @@ function loop(now){
   document.getElementById('dist').textContent=(state.s/1000).toFixed(2);
   document.getElementById('ele').textContent=Math.round(BASE+r.y-road[0].y);
   document.getElementById('tm').textContent=fmt(state.t);
-  drawProfile(); renderer.render(scene,cam); requestAnimationFrame(loop);
+  drawProfile(); grade.uniforms.uTime.value=now/1000; grade.uniforms.uSpeed.value=Math.min(1,Math.max(0,(state.v-6)/10));
+  if(cinematic) composer.render(); else renderer.render(scene,cam); requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
 if(window.ktt){ const pk=document.getElementById('picker'), pl=document.getElementById('plist');
@@ -457,7 +493,7 @@ if(window.ktt){ const pk=document.getElementById('picker'), pl=document.getEleme
   window.ktt.onDevices(list=>{ if(pk.style.display!=='flex')return; pl.innerHTML=''; list.forEach(d=>{const b=document.createElement('button'); b.textContent=d.name;
     b.onclick=()=>{pk.style.display='none'; window.ktt.pick(d.id);}; pl.appendChild(b);}); if(!list.length) pl.textContent='Zoeken…'; });
   document.getElementById('pcancel').onclick=()=>{pk.style.display='none'; window.ktt.pick('');}; }
-addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight); cam.aspect=innerWidth/innerHeight; cam.updateProjectionMatrix();});
+addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight); cam.aspect=innerWidth/innerHeight; cam.updateProjectionMatrix(); composer.setSize(innerWidth,innerHeight);});
 </script>
 </body>
 </html>
