@@ -49,9 +49,10 @@
  <div style="background:#0a1423;color:#fff;padding:18px;border-radius:12px;width:320px"><b>Kies je trainer</b><div id="plist" style="margin:10px 0">Zoeken… trap even zodat je Tacx wakker wordt.</div>
  <button class="sec" id="pcancel">Annuleren</button></div></div>
 
-<script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+<script type="importmap">{"imports":{"three":"./three.module.js","three/addons/":"./addons/"}}</script>
 <script type="module">
 import * as THREE from 'three';
+import { Sky } from 'three/addons/Sky.js';
 
 /* ---------------- ROUTE: Col de la KTT (fictieve alpenklim) ---------------- */
 const BASE = 650;                       // starthoogte (m)
@@ -63,7 +64,7 @@ function roadX(z){ // haarspeldbochten die smaller worden naar de top
 }
 function terrainRaw(x,z){
   const wall = Math.max(0,Math.abs(x)-300); // valleiwanden
-  return z*0.14 + noise(x,z) + wall*0.9 + Math.pow(wall/120,2)*40;
+  const t=Math.min(1,wall/700); return z*0.14 + noise(x,z) + 520*t*t*(3-2*t);
 }
 // wegprofiel bemonsteren
 const road=[]; { let s=0, prev=null;
@@ -93,75 +94,164 @@ function terrainH(x,z){
   if(d<5) return ry; if(d<25){const t=(d-5)/20; return ry+(h-ry)*t*t*(3-2*t);} return h;
 }
 
-/* ---------------- 3D SCENE ---------------- */
-const renderer=new THREE.WebGLRenderer({antialias:true});
+/* ---------------- 3D SCENE (realistische versie) ---------------- */
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
 renderer.setPixelRatio(Math.min(2,devicePixelRatio)); renderer.setSize(innerWidth,innerHeight);
-renderer.shadowMap.enabled=true; document.body.prepend(renderer.domElement);
+renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=0.75;
+renderer.outputColorSpace=THREE.SRGBColorSpace; document.body.prepend(renderer.domElement);
 const scene=new THREE.Scene();
-scene.background=new THREE.Color(0x8fc3ee); scene.fog=new THREE.Fog(0xb9d7ef,250,1600);
-const cam=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,0.3,5000);
-scene.add(new THREE.HemisphereLight(0xdfefff,0x4a6b3a,0.9));
-const sun=new THREE.DirectionalLight(0xfff2d6,1.4); sun.position.set(300,600,200); sun.castShadow=true;
-sun.shadow.mapSize.set(2048,2048); Object.assign(sun.shadow.camera,{left:-60,right:60,top:60,bottom:-60,far:1500});
+const cam=new THREE.PerspectiveCamera(58,innerWidth/innerHeight,0.3,12000);
+
+// echte hemel (atmosferische verstrooiing) + zon
+const sky=new Sky(); sky.scale.setScalar(10000); scene.add(sky);
+const su=sky.material.uniforms; su.turbidity.value=4; su.rayleigh.value=1.2; su.mieCoefficient.value=0.004; su.mieDirectionalG.value=0.85;
+const sunDir=new THREE.Vector3().setFromSphericalCoords(1,THREE.MathUtils.degToRad(52),THREE.MathUtils.degToRad(140));
+su.sunPosition.value.copy(sunDir);
+const pmrem=new THREE.PMREMGenerator(renderer); const envScene=new THREE.Scene(); const sky2=new Sky(); sky2.scale.setScalar(1000);
+Object.keys(su).forEach(k=>sky2.material.uniforms[k].value=su[k].value); envScene.add(sky2);
+scene.environment=pmrem.fromScene(envScene).texture;
+scene.fog=new THREE.FogExp2(0xa9c4dc,0.0007);
+scene.add(new THREE.HemisphereLight(0xcfe3ff,0x3d4a2a,0.35));
+const sun=new THREE.DirectionalLight(0xfff1dc,3.2);
+sun.castShadow=true; sun.shadow.mapSize.set(4096,4096); sun.shadow.bias=-0.0004; sun.shadow.normalBias=0.6;
+Object.assign(sun.shadow.camera,{left:-90,right:90,top:90,bottom:-90,near:1,far:800});
 scene.add(sun,sun.target);
 
-// terrein
-const W=1600, segW=160, segZ=360, Z0=-200, Z1=ZLEN+300;
-const tg=new THREE.PlaneGeometry(W,Z1-Z0,segW,segZ); tg.rotateX(-Math.PI/2);
-const pos=tg.attributes.position, col=[];
-for(let i=0;i<pos.count;i++){
-  const x=pos.getX(i), z=pos.getZ(i)+(Z0+Z1)/2, h=terrainH(x,z);
-  pos.setXYZ(i,x,h,z);
-  const c=new THREE.Color();
-  if(h>720) c.set(0xf4f7fb); else if(h>520) c.set(0x8a8a83); else if(h>380) c.set(0x5d7a45); else c.set(0x4e8a3a);
-  c.offsetHSL(0,0,(Math.sin(x*0.3)*Math.cos(z*0.27))*0.03); col.push(c.r,c.g,c.b);
-}
-tg.setAttribute('color',new THREE.Float32BufferAttribute(col,3)); tg.computeVertexNormals();
-const terrain=new THREE.Mesh(tg,new THREE.MeshLambertMaterial({vertexColors:true})); terrain.receiveShadow=true; scene.add(terrain);
+// procedurele texturen
+function canvasTex(size,draw,rep){ const c=document.createElement('canvas'); c.width=c.height=size; draw(c.getContext('2d'),size);
+  const t=new THREE.CanvasTexture(c); t.wrapS=t.wrapT=THREE.RepeatWrapping; t.repeat.set(rep[0],rep[1]); t.anisotropy=8; t.colorSpace=THREE.SRGBColorSpace; return t; }
+function speckle(g,s,base,vars,n){ g.fillStyle=base; g.fillRect(0,0,s,s);
+  for(let i=0;i<n;i++){ const v=vars[(Math.random()*vars.length)|0]; g.fillStyle=v; g.globalAlpha=0.25+Math.random()*0.5;
+    const r=Math.random()*2.2; g.fillRect(Math.random()*s,Math.random()*s,r,r);} g.globalAlpha=1; }
+const groundTex=canvasTex(512,(g,s)=>{ speckle(g,s,'#7f7f7f',['#5e5e5e','#9a9a9a','#6b6b6b','#a8a8a8','#4f4f4f'],60000);
+  for(let i=0;i<220;i++){ g.globalAlpha=0.08; g.fillStyle=Math.random()<.5?'#3d3d3d':'#b5b5b5'; g.beginPath(); g.arc(Math.random()*s,Math.random()*s,6+Math.random()*30,0,7); g.fill(); } g.globalAlpha=1; },[260,600]);
+const asphaltTex=canvasTex(512,(g,s)=>{ speckle(g,s,'#4a4a4d',['#2e2e30','#67676b','#3a3a3c','#808086'],90000);
+  for(let i=0;i<30;i++){ g.strokeStyle='rgba(20,20,20,.35)'; g.lineWidth=1; g.beginPath(); let x=Math.random()*s,y=Math.random()*s; g.moveTo(x,y);
+    for(let k=0;k<8;k++){x+=(Math.random()-.5)*30;y+=(Math.random()-.5)*30;g.lineTo(x,y);} g.stroke(); }
+  g.fillStyle='#e9e9e4'; g.fillRect(0,0,s*0.035,s); g.fillRect(s*0.965,0,s*0.035,s);       // kantlijnen
+  for(let y=0;y<s;y+=s/2){ g.fillRect(s*0.49,y,s*0.02,s*0.28); }                           // middenlijn (onderbroken)
+},[1,1]);
 
-// weg (lint)
-function ribbon(width,color,yOff){
-  const v=[],idx=[];
+// terrein met hoogte-afhankelijke materialen (gras, bos, rots, sneeuw)
+function detail(x,z){ // extra ruwheid weg van de weg: rotsige alpenkammen
+  let h=0,a=1,f=0.004; for(let o=0;o<5;o++){ h+=a*(1-Math.abs(Math.sin(x*f*1.3+o*1.7)*Math.cos(z*f+o*2.3)))*40; a*=0.48; f*=2.1; } return h; }
+function fullH(x,z){ const d=Math.abs(x-roadX(z)); const base=terrainH(x,z); const w=Math.min(1,Math.max(0,(d-28)/80)); return base+detail(x,z)*w*(0.4+Math.min(1,Math.abs(x)/600)); }
+const W=2400, segW=300, segZ=420, Z0=-500, Z1=ZLEN+700;
+const tg=new THREE.PlaneGeometry(W,Z1-Z0,segW,segZ); tg.rotateX(-Math.PI/2);
+const pos=tg.attributes.position;
+for(let i=0;i<pos.count;i++){ const x=pos.getX(i), z=pos.getZ(i)+(Z0+Z1)/2; pos.setXYZ(i,x,fullH(x,z),z); }
+tg.computeVertexNormals();
+const nrm=tg.attributes.normal, col=[], c=new THREE.Color(), tmp=new THREE.Color();
+const C={meadow:new THREE.Color(0x5d7f2f),meadow2:new THREE.Color(0x7c8f3a),forest:new THREE.Color(0x2f4a22),rock:new THREE.Color(0x77736b),rock2:new THREE.Color(0x5a5650),snow:new THREE.Color(0xf2f5f8),dirt:new THREE.Color(0x6b5a40)};
+for(let i=0;i<pos.count;i++){
+  const x=pos.getX(i), y=pos.getY(i), z=pos.getZ(i), slope=1-nrm.getY(i), n=(Math.sin(x*0.05)*Math.cos(z*0.043)+Math.sin(x*0.013+z*0.021))*0.5;
+  c.copy(C.meadow).lerp(C.meadow2,0.5+0.5*n);
+  if(y>300+n*40) c.lerp(C.forest,0.0);
+  const rockAmt=THREE.MathUtils.smoothstep(slope,0.18,0.35); c.lerp(tmp.copy(C.rock).lerp(C.rock2,0.5+0.5*n),rockAmt);
+  const snowLine=560+n*60; const snowAmt=THREE.MathUtils.smoothstep(y,snowLine,snowLine+60)*(1-THREE.MathUtils.smoothstep(slope,0.45,0.7)); c.lerp(C.snow,snowAmt);
+  const dRoad=Math.abs(x-roadX(z)); if(dRoad<9) c.lerp(C.dirt,0.5*(1-dRoad/9));
+  col.push(c.r,c.g,c.b);
+}
+tg.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+const terrain=new THREE.Mesh(tg,new THREE.MeshStandardMaterial({vertexColors:true,map:groundTex,roughness:0.95,metalness:0}));
+terrain.receiveShadow=true; scene.add(terrain);
+
+// verre bergketens rondom (echte silhouet in plaats van kegels)
+{ const rg=new THREE.PlaneGeometry(16000,16000,220,220); rg.rotateX(-Math.PI/2); const p=rg.attributes.position, cc=[];
+  for(let i=0;i<p.count;i++){ const x=p.getX(i), z=p.getZ(i)+ZLEN/2, dx=Math.max(0,Math.abs(x)-1000), dz=Math.max(0,z<Z0?Z0-z:z-Z1), d=Math.hypot(dx,dz);
+    let h=-60; if(d>0){ let r=0,a=1,f=0.0009; for(let o=0;o<6;o++){ r+=a*Math.pow(1-Math.abs(Math.sin(x*f+o)*Math.cos(z*f*1.1+o*1.9)),2); a*=0.5; f*=2.05; }
+      h=Math.min(1,d/900)*(r*1500+200)+fullH(Math.sign(x)*1199,Math.min(Z1-1,Math.max(Z0+1,z)))*(1-Math.min(1,d/400)); }
+    p.setXYZ(i,x,h,z); }
+  rg.computeVertexNormals(); const nn=rg.attributes.normal;
+  for(let i=0;i<p.count;i++){ const y=p.getY(i), sl=1-nn.getY(i); c.copy(C.forest).lerp(C.rock,THREE.MathUtils.smoothstep(y,300,700)).lerp(C.rock2,THREE.MathUtils.smoothstep(sl,0.3,0.5));
+    c.lerp(C.snow,THREE.MathUtils.smoothstep(y,1050,1250)*(1-THREE.MathUtils.smoothstep(sl,0.5,0.75))); cc.push(c.r,c.g,c.b); }
+  rg.setAttribute('color',new THREE.Float32BufferAttribute(cc,3));
+  const ring=new THREE.Mesh(rg,new THREE.MeshStandardMaterial({vertexColors:true,roughness:1})); ring.position.z=0; ring.receiveShadow=false; scene.add(ring);
+  // gat in het midden opvullen is niet nodig: midden ligt onder het detailterrein
+}
+
+// weg met asfalttextuur (UV in meters)
+function ribbon(width,mat,yOff,uvLen){
+  const v=[],uv=[],idx=[];
   road.forEach((p,i)=>{ const n=road[Math.min(i+1,road.length-1)], q=road[Math.max(i-1,0)];
     const dx=n.x-q.x, dz=n.z-q.z, L=Math.hypot(dx,dz)||1, nx=dz/L, nz=-dx/L;
-    v.push(p.x+nx*width,p.y+yOff,p.z+nz*width, p.x-nx*width,p.y+yOff,p.z-nz*width);
+    v.push(p.x+nx*width,p.y+yOff,p.z+nz*width, p.x-nx*width,p.y+yOff,p.z-nz*width); uv.push(0,p.s/uvLen,1,p.s/uvLen);
     if(i){const a=(i-1)*2; idx.push(a,a+1,a+2, a+1,a+3,a+2);} });
-  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(v,3)); g.setIndex(idx); g.computeVertexNormals();
-  const m=new THREE.Mesh(g,new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide})); m.receiveShadow=true; scene.add(m);
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(v,3)); g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2)); g.setIndex(idx); g.computeVertexNormals();
+  const m=new THREE.Mesh(g,mat); m.receiveShadow=true; scene.add(m); return m;
 }
-ribbon(2.8,0x3b3d42,0.15); ribbon(0.06,0xffffff,0.18);
+ribbon(3.0,new THREE.MeshStandardMaterial({map:asphaltTex,roughness:0.88,metalness:0}),0.15,7);
+ribbon(3.9,new THREE.MeshStandardMaterial({color:0x6e6558,roughness:1}),0.06,7); // grindberm
 
-// bomen (instanced)
-const treeN=3500, trunkG=new THREE.CylinderGeometry(0.25,0.35,2.5,5), crownG=new THREE.ConeGeometry(2.2,7,7);
-const trunks=new THREE.InstancedMesh(trunkG,new THREE.MeshLambertMaterial({color:0x5b3a1e}),treeN);
-const crowns=new THREE.InstancedMesh(crownG,new THREE.MeshLambertMaterial({color:0x1f5a2c}),treeN);
-crowns.castShadow=true; const M=new THREE.Matrix4(); let k=0;
-for(let tries=0;tries<40000&&k<treeN;tries++){
-  const x=(Math.random()-.5)*W*0.95, z=Z0+Math.random()*(Z1-Z0), h=terrainH(x,z);
-  if(Math.abs(x-roadX(z))<10||h>540) continue;
-  const s=0.7+Math.random()*0.8;
-  M.compose(new THREE.Vector3(x,h+1.25*s,z),new THREE.Quaternion(),new THREE.Vector3(s,s,s)); trunks.setMatrixAt(k,M);
-  M.compose(new THREE.Vector3(x,h+5.5*s,z),new THREE.Quaternion(),new THREE.Vector3(s,s,s)); crowns.setMatrixAt(k,M); k++;
-}
-trunks.count=crowns.count=k; scene.add(trunks,crowns);
+// vangrails + reflectorpaaltjes in de bochten (aan de dalkant)
+{ const postG=new THREE.BoxGeometry(0.12,0.9,0.12), railG=new THREE.BoxGeometry(0.05,0.3,2.05);
+  const steel=new THREE.MeshStandardMaterial({color:0xc9ccd0,metalness:0.8,roughness:0.35});
+  const poleG=new THREE.CylinderGeometry(0.06,0.06,1.1,6), white=new THREE.MeshStandardMaterial({color:0xf4f4f0,roughness:0.6});
+  const posts=[],rails=[],poles=[];
+  for(let s=0;s<ROUTE_LEN;s+=2){ const a=roadAt(s), b=roadAt(s+1), dx=b.x-a.x, dz=b.z-a.z, L=Math.hypot(dx,dz)||1, nx=dz/L, nz=-dx/L;
+    const curv=Math.abs(roadAt(s+15).dir-roadAt(s-15).dir); const side=Math.sign(roadX(a.z)) || 1;
+    const ox=a.x+nx*4.3*side, oz=a.z+nz*4.3*side;
+    if(curv>0.25){ if(s%4===0) posts.push([ox,a.y+0.45,oz,a.dir]); rails.push([ox,a.y+0.75,oz,a.dir]); }
+    else if(s%50===0){ poles.push([a.x+nx*4.4,a.y+0.55,a.z+nz*4.4],[a.x-nx*4.4,a.y+0.55,a.z-nz*4.4]); } }
+  const inst=(geo,mat,list,rot)=>{ const m=new THREE.InstancedMesh(geo,mat,list.length), M4=new THREE.Matrix4(), q=new THREE.Quaternion();
+    list.forEach((p,i)=>{ q.setFromAxisAngle(new THREE.Vector3(0,1,0),rot?p[3]:0); M4.compose(new THREE.Vector3(p[0],p[1],p[2]),q,new THREE.Vector3(1,1,1)); m.setMatrixAt(i,M4); });
+    m.castShadow=true; m.receiveShadow=true; scene.add(m); };
+  inst(postG,steel,posts,true); inst(railG,steel,rails,true); inst(poleG,white,poles,false);
+  // kilometerborden (zoals op echte cols)
+  for(let km=1;km*1000<ROUTE_LEN;km++){ const a=roadAt(km*1000), b=roadAt(km*1000+1), L=Math.hypot(b.x-a.x,b.z-a.z)||1, nx=(b.z-a.z)/L, nz=-(b.x-a.x)/L;
+    const cv=document.createElement('canvas'); cv.width=128; cv.height=192; const g=cv.getContext('2d');
+    g.fillStyle='#fff'; g.fillRect(0,0,128,192); g.fillStyle='#d62828'; g.fillRect(0,0,128,40); g.fillStyle='#fff'; g.font='bold 22px Arial'; g.textAlign='center'; g.fillText('KTT',64,28);
+    g.fillStyle='#111'; g.font='bold 44px Arial'; g.fillText(((ROUTE_LEN-km*1000)/1000).toFixed(0)+' km',64,100);
+    const gr=(roadAt(km*1000+1000).y-a.y)/10; g.font='bold 30px Arial'; g.fillText(gr.toFixed(0)+' %',64,150);
+    const t=new THREE.CanvasTexture(cv); t.colorSpace=THREE.SRGBColorSpace;
+    const sign=new THREE.Mesh(new THREE.BoxGeometry(0.5,0.75,0.12),[white,white,white,white,new THREE.MeshStandardMaterial({map:t}),new THREE.MeshStandardMaterial({map:t})]);
+    sign.position.set(a.x+nx*4.6,a.y+0.6,a.z+nz*4.6); sign.rotation.y=a.dir+Math.PI/2; sign.castShadow=true; scene.add(sign); } }
 
-// besneeuwde toppen in de verte
-for(let i=0;i<14;i++){
-  const side=i%2?1:-1, x=side*(900+Math.random()*700), z=Math.random()*ZLEN*1.4, hgt=600+Math.random()*700;
-  const peak=new THREE.Mesh(new THREE.ConeGeometry(350+Math.random()*250,hgt,6),new THREE.MeshLambertMaterial({color:0x7d8794}));
-  peak.position.set(x,terrainRaw(x*0.3,z)+hgt/2-50,z); scene.add(peak);
-  const cap=new THREE.Mesh(new THREE.ConeGeometry(120,hgt*0.3,6),new THREE.MeshLambertMaterial({color:0xffffff}));
-  cap.position.set(x,peak.position.y+hgt*0.36,z); scene.add(cap);
-}
+// realistische sparren (meerdere lagen, kleurvariatie, schaduw)
+function spruceGeo(){ const parts=[]; const trunk=new THREE.CylinderGeometry(0.18,0.32,3,6); trunk.translate(0,1.5,0); parts.push([trunk,0x4a3423]);
+  for(let i=0;i<5;i++){ const r=2.4-i*0.42, h=3.2-i*0.3; const cone=new THREE.ConeGeometry(r,h,9); cone.translate(0,2.2+i*1.55+h/2,0); parts.push([cone,0x24401f]); } return parts; }
+{ const parts=spruceGeo(), N=9000, M4=new THREE.Matrix4(), q=new THREE.Quaternion(), list=[];
+  for(let tries=0;tries<90000&&list.length<N;tries++){
+    const x=(Math.random()-.5)*W*0.97, z=Z0+Math.random()*(Z1-Z0), h=fullH(x,z), dR=Math.abs(x-roadX(z));
+    if(dR<9) continue; const treeline=470+Math.sin(x*0.01+z*0.007)*40; if(h>treeline) continue;
+    const e=0.5, nx2=fullH(x+e,z)-h, nz2=fullH(x,z+e)-h; if(Math.hypot(nx2,nz2)/e>0.9) continue; // niet op kliffen
+    const cluster=Math.sin(x*0.02)*Math.cos(z*0.017)+Math.sin(x*0.007-z*0.011); if(cluster<-0.4&&Math.random()<0.85) continue; // weides tussen bossen
+    list.push([x,h-0.2,z,0.6+Math.random()*0.9*(1-Math.max(0,h-380)/200)]); }
+  parts.forEach(([geo,color],pi)=>{ const m=new THREE.InstancedMesh(geo,new THREE.MeshStandardMaterial({color,roughness:0.9}),list.length);
+    list.forEach((p,i)=>{ q.setFromAxisAngle(new THREE.Vector3(0,1,0),p[0]*13.1); M4.compose(new THREE.Vector3(p[0],p[1],p[2]),q,new THREE.Vector3(p[3],p[3]*(0.9+((i*7)%10)/25),p[3])); m.setMatrixAt(i,M4);
+      if(pi) m.setColorAt(i,new THREE.Color().setHSL(0.27+((i*13)%10)/250,0.35+((i*7)%10)/60,0.16+((i*3)%10)/120)); });
+    m.castShadow=true; m.receiveShadow=true; scene.add(m); }); }
+
+// rotsblokken en graspollen langs de weg
+{ const rockG=new THREE.DodecahedronGeometry(1,1); const rp=rockG.attributes.position; for(let i=0;i<rp.count;i++){ const f=0.75+((Math.sin(i*12.9)*43758)%1+1)%1*0.5; rp.setXYZ(i,rp.getX(i)*f,rp.getY(i)*f*0.7,rp.getZ(i)*f);} rockG.computeVertexNormals();
+  const rocks=new THREE.InstancedMesh(rockG,new THREE.MeshStandardMaterial({color:0x7a766e,roughness:0.95,map:groundTex}),1400), M4=new THREE.Matrix4(), q=new THREE.Quaternion(); let k=0;
+  for(let i=0;i<4000&&k<1400;i++){ const z=Z0+Math.random()*(Z1-Z0), x=roadX(z)+(Math.random()<.5?-1:1)*(6+Math.random()*120), h=fullH(x,z); if(h>650) continue; const s=0.3+Math.random()**3*3;
+    q.setFromEuler(new THREE.Euler(Math.random(),Math.random()*6,Math.random())); M4.compose(new THREE.Vector3(x,h+s*0.2,z),q,new THREE.Vector3(s,s,s)); rocks.setMatrixAt(k++,M4); }
+  rocks.count=k; rocks.castShadow=rocks.receiveShadow=true; scene.add(rocks);
+  const bladeG=new THREE.ConeGeometry(0.25,0.7,4); bladeG.translate(0,0.35,0);
+  const grass=new THREE.InstancedMesh(bladeG,new THREE.MeshStandardMaterial({color:0x6f8a35,roughness:1}),30000); k=0;
+  for(let i=0;i<60000&&k<30000;i++){ const s=Math.random()*ROUTE_LEN, a=roadAt(s), off=(Math.random()<.5?-1:1)*(4.2+Math.random()*14), b=roadAt(s+1), L=Math.hypot(b.x-a.x,b.z-a.z)||1;
+    const x=a.x+(b.z-a.z)/L*off, z=a.z-(b.x-a.x)/L*off, h=fullH(x,z); if(h>600) continue; const sc=0.5+Math.random()*0.9;
+    q.setFromEuler(new THREE.Euler((Math.random()-.5)*0.4,Math.random()*6,(Math.random()-.5)*0.4)); M4.compose(new THREE.Vector3(x,h,z),q,new THREE.Vector3(sc,sc,sc)); grass.setMatrixAt(k,M4);
+    grass.setColorAt(k++,new THREE.Color().setHSL(0.2+Math.random()*0.06,0.45,0.25+Math.random()*0.12)); }
+  grass.count=k; grass.receiveShadow=true; scene.add(grass); }
+
+// wolken (zachte sprites)
+{ const ct=canvasTex(128,(g,s)=>{ const gr=g.createRadialGradient(64,64,4,64,64,64); gr.addColorStop(0,'rgba(255,255,255,.95)'); gr.addColorStop(1,'rgba(255,255,255,0)'); g.fillStyle=gr; g.fillRect(0,0,s,s); },[1,1]);
+  const cm=new THREE.SpriteMaterial({map:ct,depthWrite:false,fog:false,opacity:0.8,transparent:true});
+  for(let i=0;i<40;i++){ const cx=(Math.random()-.5)*9000, cz=Math.random()*9000-2500, cy=1700+Math.random()*700;
+    for(let j=0;j<7;j++){ const sp=new THREE.Sprite(cm); const s=500+Math.random()*700; sp.scale.set(s,s*0.45,1); sp.position.set(cx+(Math.random()-.5)*900,cy+(Math.random()-.5)*120,cz+(Math.random()-.5)*400); scene.add(sp);} } }
+
 // finishboog
-{ const e=roadAt(ROUTE_LEN-5), g=new THREE.Group(), red=new THREE.MeshLambertMaterial({color:0xe63946});
+{ const e=roadAt(ROUTE_LEN-5), g=new THREE.Group(), red=new THREE.MeshStandardMaterial({color:0xd62828,roughness:0.5});
   const p1=new THREE.Mesh(new THREE.BoxGeometry(0.5,6,0.5),red), p2=p1.clone(), top=new THREE.Mesh(new THREE.BoxGeometry(9,1.4,0.5),red);
-  p1.position.set(-4.3,3,0); p2.position.set(4.3,3,0); top.position.y=6.3; g.add(p1,p2,top);
+  p1.position.set(-4.3,3,0); p2.position.set(4.3,3,0); top.position.y=6.3; g.add(p1,p2,top); g.traverse(o=>o.castShadow=true);
   g.position.set(e.x,e.y,e.z); g.rotation.y=e.dir; scene.add(g); }
 
 /* ---------------- RENNER ---------------- */
 function makeRider(jersey){
-  const g=new THREE.Group(), mat=c=>new THREE.MeshLambertMaterial({color:c});
+  const g=new THREE.Group(), mat=c=>new THREE.MeshStandardMaterial({color:c,roughness:0.55});
   const frame=mat(0x222222), skin=mat(0xf1c27d), shirt=mat(jersey), short=mat(0x111111);
   const wheelG=new THREE.TorusGeometry(0.34,0.035,6,20);
   const wf=new THREE.Mesh(wheelG,frame), wr=wf.clone(); wf.position.set(0,0.34,0.52); wr.position.set(0,0.34,-0.52);
@@ -279,7 +369,7 @@ function loop(now){
   animateRider(me,state.cadence,state.v,dt);
   const bx=r.x-Math.sin(r.dir)*6, bz=r.z-Math.cos(r.dir)*6, tgt=new THREE.Vector3(bx,Math.max(r.y-6*r.grade,terrainH(bx,bz))+2.4,bz);
   camPos.lerp(tgt,camPos.lengthSq()?0.08:1); cam.position.copy(camPos); cam.lookAt(r.x,r.y+1.3,r.z);
-  sun.position.set(r.x+150,r.y+300,r.z+100); sun.target.position.set(r.x,r.y,r.z);
+  sun.position.set(r.x+sunDir.x*400,r.y+sunDir.y*400,r.z+sunDir.z*400); sun.target.position.set(r.x,r.y,r.z);
   document.getElementById('pw').textContent=Math.round(state.power);
   document.getElementById('cad').textContent=Math.round(state.cadence);
   document.getElementById('spd').textContent=(state.v*3.6).toFixed(1);
