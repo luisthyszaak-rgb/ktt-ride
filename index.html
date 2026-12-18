@@ -105,7 +105,7 @@ function terrainH(x,z){
 const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
 renderer.setPixelRatio(Math.min(2,devicePixelRatio)); renderer.setSize(innerWidth,innerHeight);
 renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
-renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=0.8;
+renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=0.68;
 renderer.outputColorSpace=THREE.SRGBColorSpace; document.body.prepend(renderer.domElement);
 const scene=new THREE.Scene();
 const cam=new THREE.PerspectiveCamera(58,innerWidth/innerHeight,0.3,12000);
@@ -138,7 +138,7 @@ const groundTex=canvasTex(512,(g,s)=>{ speckle(g,s,'#7f7f7f',['#5e5e5e','#9a9a9a
 const asphaltTex=canvasTex(512,(g,s)=>{ speckle(g,s,'#4a4a4d',['#2e2e30','#67676b','#3a3a3c','#808086'],90000);
   for(let i=0;i<30;i++){ g.strokeStyle='rgba(20,20,20,.35)'; g.lineWidth=1; g.beginPath(); let x=Math.random()*s,y=Math.random()*s; g.moveTo(x,y);
     for(let k=0;k<8;k++){x+=(Math.random()-.5)*30;y+=(Math.random()-.5)*30;g.lineTo(x,y);} g.stroke(); }
-  g.fillStyle='#e9e9e4'; g.fillRect(0,0,s*0.035,s); g.fillRect(s*0.965,0,s*0.035,s);       // kantlijnen
+  g.fillStyle='#b9b8b0'; g.fillRect(0,0,s*0.035,s); g.fillRect(s*0.965,0,s*0.035,s);       // kantlijnen
   for(let y=0;y<s;y+=s/2){ g.fillRect(s*0.49,y,s*0.02,s*0.28); }                           // middenlijn (onderbroken)
 },[1,1]);
 
@@ -196,7 +196,7 @@ ribbon(3.9,new THREE.MeshStandardMaterial({color:0x6e6558,roughness:1}),0.06,7);
 // vangrails + reflectorpaaltjes in de bochten (aan de dalkant)
 { const postG=new THREE.BoxGeometry(0.12,0.9,0.12), railG=new THREE.BoxGeometry(0.05,0.3,2.05);
   const steel=new THREE.MeshStandardMaterial({color:0xc9ccd0,metalness:0.8,roughness:0.35});
-  const poleG=new THREE.CylinderGeometry(0.06,0.06,1.1,6), white=new THREE.MeshStandardMaterial({color:0xf4f4f0,roughness:0.6});
+  const poleG=new THREE.CylinderGeometry(0.06,0.06,1.1,6), white=new THREE.MeshStandardMaterial({color:0xc9c9c3,roughness:0.8});
   const posts=[],rails=[],poles=[];
   for(let s=0;s<ROUTE_LEN;s+=2){ const a=roadAt(s), b=roadAt(s+1), dx=b.x-a.x, dz=b.z-a.z, L=Math.hypot(dx,dz)||1, nx=dz/L, nz=-dx/L;
     const curv=Math.abs(roadAt(s+15).dir-roadAt(s-15).dir); const side=Math.sign(roadX(a.z)) || 1;
@@ -305,7 +305,7 @@ const gtao=new GTAOPass(scene,cam,innerWidth,innerHeight); gtao.blendIntensity=1
 gtao.updateGtaoMaterial({radius:0.9,distanceExponent:1.5,thickness:2,scale:1.3,samples:16,distanceFallOff:1,screenSpaceRadius:false});
 gtao.updatePdMaterial({lumaPhi:10,depthPhi:2,normalPhi:3,radius:6,rings:2,samples:16});
 composer.addPass(gtao);
-const bloom=new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),0.35,0.6,0.85); composer.addPass(bloom);
+const bloom=new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),0.18,0.5,0.97); composer.addPass(bloom);
 composer.addPass(new OutputPass());
 const grade=new ShaderPass({uniforms:{tDiffuse:{value:null},uTime:{value:0},uSpeed:{value:0}},
  vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
@@ -330,7 +330,7 @@ let cinematic=true;
 
 /* ---------------- RENNER ---------------- */
 // clubkleuren: pas hier aan
-const KTT_COLORS={jersey:0x1d4ed8, jersey2:0xffffff, bike:0xd62828, helmet:0xffffff};
+const KTT_COLORS={jersey:0x1d4ed8, jersey2:0xd6d6d6, bike:0xd62828, helmet:0xd9dade};
 function makeRider(cfg){
   const g=new THREE.Group(), std=(c,r=0.5,m=0)=>new THREE.MeshStandardMaterial({color:c,roughness:r,metalness:m});
   const frame=std(cfg.bike,0.3,0.4), black=std(0x111111,0.6), alu=std(0xb8bcc2,0.3,0.9), rubber=std(0x1a1a1a,0.9), skin=std(0xe0ac83,0.6);
@@ -359,7 +359,7 @@ function makeRider(cfg){
     const hood=new THREE.Mesh(new THREE.BoxGeometry(0.03,0.05,0.06),black); hood.position.set(0.2*s,0.88,0.53); g.add(hood); });
   const ring=new THREE.Mesh(new THREE.TorusGeometry(0.1,0.008,6,32),alu); ring.position.set(0.06,0.3,0); ring.rotation.y=Math.PI/2; g.add(ring);
   const crankArms=[-1,1].map(s=>{ const c=new THREE.Mesh(new THREE.BoxGeometry(0.015,0.17,0.025),alu); c.geometry.translate(0,-0.085,0); c.position.set(0.08*s,0.3,0); g.add(c); return c; });
-  const shoes=[-1,1].map(()=>{ const sh=new THREE.Mesh(new THREE.BoxGeometry(0.08,0.06,0.25),std(0xf5f5f5,0.4)); g.add(sh); return sh; });
+  const shoes=[-1,1].map(()=>{ const sh=new THREE.Mesh(new THREE.BoxGeometry(0.08,0.06,0.25),std(0xcfcfcf,0.7)); g.add(sh); return sh; });
   // lichaam
   const hip=V(0,0.97,-0.12), shoulder=V(0,1.32,0.3);
   const torso=new THREE.Mesh(new THREE.CapsuleGeometry(0.15,0.42,6,14),shirt); torso.scale.set(1.15,1,0.85);
@@ -369,14 +369,14 @@ function makeRider(cfg){
   const neck=V(0,1.39,0.36), headC=V(0,1.47,0.42);
   tube(shoulder,neck,0.05,skin);
   const head=new THREE.Mesh(new THREE.SphereGeometry(0.105,18,14),skin); head.position.copy(headC); head.scale.set(0.9,1,1.05); g.add(head);
-  const helmet=new THREE.Mesh(new THREE.SphereGeometry(0.135,18,12,0,Math.PI*2,0,Math.PI*0.55),std(cfg.helmet,0.35)); helmet.position.copy(headC).add(V(0,0.02,-0.02)); helmet.scale.set(0.95,0.9,1.25); helmet.rotation.x=-0.25; g.add(helmet);
+  const helmet=new THREE.Mesh(new THREE.SphereGeometry(0.135,18,12,0,Math.PI*2,0,Math.PI*0.55),std(cfg.helmet,0.7)); helmet.position.copy(headC).add(V(0,0.02,-0.02)); helmet.scale.set(0.95,0.9,1.25); helmet.rotation.x=-0.25; g.add(helmet);
   for(let i=0;i<5;i++){ const vent=new THREE.Mesh(new THREE.BoxGeometry(0.018,0.01,0.12),black); vent.position.copy(headC).add(V((i-2)*0.04,0.12,0)); vent.rotation.x=-0.3; g.add(vent); }
   const glasses=new THREE.Mesh(new THREE.BoxGeometry(0.17,0.035,0.02),std(0x111111,0.1,0.6)); glasses.position.copy(headC).add(V(0,0.01,0.1)); g.add(glasses);
   [-1,1].forEach(s=>{ const sh=shoulder.clone().add(V(0.17*s,0,0)), elbow=V(0.2*s,1.08,0.43), hand=V(0.2*s,0.9,0.53);
     tube(sh,elbow,0.045,shirt); const sl=new THREE.Mesh(new THREE.SphereGeometry(0.05,10,8),shirt); sl.position.copy(sh); g.add(sl);
     tube(elbow,hand,0.035,skin); const glove=new THREE.Mesh(new THREE.SphereGeometry(0.04,8,6),black); glove.position.copy(hand); g.add(glove); });
   const legs=[-1,1].map((s,i)=>{ const thigh=new THREE.Mesh(new THREE.CapsuleGeometry(0.07,0.36,4,10),short), shin=new THREE.Mesh(new THREE.CapsuleGeometry(0.05,0.36,4,10),skin);
-    const sock=new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.045,0.12,8),std(0xffffff,0.8)); g.add(thigh,shin,sock); return {thigh,shin,sock,s,ph:i*Math.PI}; });
+    const sock=new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.045,0.12,8),std(0xd0d0d0,0.9)); g.add(thigh,shin,sock); return {thigh,shin,sock,s,ph:i*Math.PI}; });
   g.userData={wf,wr,legs,crankAngle:0,crankArms,shoes};
   g.traverse(o=>{ if(o.isMesh){o.castShadow=true;} }); return g;
 }
