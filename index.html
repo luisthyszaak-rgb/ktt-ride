@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>KTT Ride – Col de la KTT</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,Segoe UI,Arial,sans-serif;background:#87b7e6}
+  #hud{position:absolute;top:12px;left:50%;transform:translateX(-50%);display:flex;gap:10px}
+  .tile{background:rgba(10,20,35,.78);color:#fff;border-radius:10px;padding:8px 14px;min-width:84px;text-align:center}
+  .tile b{display:block;font-size:26px;font-variant-numeric:tabular-nums}
+  .tile span{font-size:11px;letter-spacing:.08em;opacity:.75;text-transform:uppercase}
+  #grade b{color:#ffd166}
+  #panel{position:absolute;top:12px;left:12px;background:rgba(10,20,35,.85);color:#fff;border-radius:10px;padding:12px;width:240px;font-size:13px}
+  #panel h1{font-size:16px;margin:0 0 8px}
+  button{width:100%;padding:9px;margin:4px 0;border:0;border-radius:7px;font-weight:600;cursor:pointer;background:#e63946;color:#fff}
+  button.sec{background:#3a506b}
+  #status{margin-top:6px;opacity:.85;line-height:1.4}
+  #profile{position:absolute;bottom:12px;left:12px;width:calc(100% - 24px);height:90px;background:rgba(10,20,35,.7);border-radius:10px}
+  #finish{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#fff;font-size:30px;text-align:center}
+  label{display:block;margin-top:8px}
+  input[type=range]{width:100%}
+  kbd{background:#223;border-radius:3px;padding:0 4px}
+</style>
+</head>
+<body>
+<div id="panel">
+  <h1>🚴 KTT Ride</h1>
+  <button id="btnConnect">Verbind Tacx (Bluetooth)</button>
+  <button id="btnSim" class="sec">Testmodus (zonder Tacx)</button>
+  <button id="btnReset" class="sec">Opnieuw starten</button>
+  <label>Trainer-moeilijkheid: <span id="diffVal">50</span>%
+    <input id="diff" type="range" min="0" max="100" value="50"></label>
+  <label>Gewicht renner (kg): <input id="mass" type="number" value="75" style="width:60px"></label>
+  <div id="status">Niet verbonden.<br>Testmodus: <kbd>↑</kbd>/<kbd>↓</kbd> = watt</div>
+</div>
+<div id="hud">
+  <div class="tile"><b id="pw">0</b><span>watt</span></div>
+  <div class="tile"><b id="cad">0</b><span>rpm</span></div>
+  <div class="tile"><b id="spd">0.0</b><span>km/u</span></div>
+  <div class="tile" id="grade"><b id="gr">0.0%</b><span>helling</span></div>
+  <div class="tile"><b id="dist">0.00</b><span>km</span></div>
+  <div class="tile"><b id="ele">0</b><span>hoogte m</span></div>
+  <div class="tile"><b id="tm">0:00</b><span>tijd</span></div>
+</div>
+<canvas id="profile"></canvas>
+<div id="finish"></div>
+<div id="picker" style="position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.6)">
+ <div style="background:#0a1423;color:#fff;padding:18px;border-radius:12px;width:320px"><b>Kies je trainer</b><div id="plist" style="margin:10px 0">Zoeken… trap even zodat je Tacx wakker wordt.</div>
+ <button class="sec" id="pcancel">Annuleren</button></div></div>
+
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+
+/* ---------------- ROUTE: Col de la KTT (fictieve alpenklim) ---------------- */
+const BASE = 650;                       // starthoogte (m)
+const ZLEN = 3000;                      // lengte van de vallei
+function noise(x,z){ return 14*Math.sin(x*0.011+z*0.004)+9*Math.sin(z*0.013-x*0.007)+5*Math.sin(x*0.031+z*0.027); }
+function roadX(z){ // haarspeldbochten die smaller worden naar de top
+  const amp = 230 - z*0.045;
+  return amp*Math.sin(z/165) ;
+}
+function terrainRaw(x,z){
+  const wall = Math.max(0,Math.abs(x)-300); // valleiwanden
+  return z*0.14 + noise(x,z) + wall*0.9 + Math.pow(wall/120,2)*40;
+}
+// wegprofiel bemonsteren
+const road=[]; { let s=0, prev=null;
+  for(let z=0; z<=ZLEN; z+=2){
+    const x=roadX(z), y=terrainRaw(x,z);
+    if(prev){ s+=Math.hypot(x-prev.x,z-prev.z); }
+    road.push({x,z,y,s}); prev={x,z};
+  }
+  // elevatie gladstrijken
+  // moving average over ~150 m, then limit grades to a realistic alpine climb
+  const raw=road.map(p=>p.y), Wn=40;
+  road.forEach((p,i)=>{let a=0,n=0; for(let j=i-Wn;j<=i+Wn;j++){ if(j>=0&&j<raw.length){a+=raw[j];n++;} } p.y=a/n;});
+  for(let i=1;i<road.length;i++){ const ds=road[i].s-road[i-1].s, g=(road[i].y-road[i-1].y)/ds;
+    road[i].y=road[i-1].y+Math.max(0.02,Math.min(0.13,g))*ds; }
+}
+const ROUTE_LEN = road[road.length-1].s;
+function roadAt(s){
+  s=Math.max(0,Math.min(ROUTE_LEN,s));
+  let lo=0,hi=road.length-1; while(hi-lo>1){const m=(lo+hi)>>1; road[m].s<s?lo=m:hi=m;}
+  const a=road[lo],b=road[hi],t=(s-a.s)/((b.s-a.s)||1);
+  return {x:a.x+(b.x-a.x)*t, z:a.z+(b.z-a.z)*t, y:a.y+(b.y-a.y)*t,
+          grade:(b.y-a.y)/((b.s-a.s)||1), dir:Math.atan2(b.x-a.x,b.z-a.z)};
+}
+function roadYatZ(z){ const i=Math.max(0,Math.min(road.length-1,Math.round(z/2))); return road[i].y; }
+function terrainH(x,z){
+  const d=Math.abs(x-roadX(z)), ry=roadYatZ(z)-0.4, h=terrainRaw(x,z);
+  if(d<5) return ry; if(d<25){const t=(d-5)/20; return ry+(h-ry)*t*t*(3-2*t);} return h;
+}
+
+/* ---------------- 3D SCENE ---------------- */
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(2,devicePixelRatio)); renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true; document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x8fc3ee); scene.fog=new THREE.Fog(0xb9d7ef,250,1600);
+const cam=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,0.3,5000);
+scene.add(new THREE.HemisphereLight(0xdfefff,0x4a6b3a,0.9));
+const sun=new THREE.DirectionalLight(0xfff2d6,1.4); sun.position.set(300,600,200); sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048); Object.assign(sun.shadow.camera,{left:-60,right:60,top:60,bottom:-60,far:1500});
+scene.add(sun,sun.target);
+
+// terrein
+const W=1600, segW=160, segZ=360, Z0=-200, Z1=ZLEN+300;
+const tg=new THREE.PlaneGeometry(W,Z1-Z0,segW,segZ); tg.rotateX(-Math.PI/2);
+const pos=tg.attributes.position, col=[];
+for(let i=0;i<pos.count;i++){
+  const x=pos.getX(i), z=pos.getZ(i)+(Z0+Z1)/2, h=terrainH(x,z);
+  pos.setXYZ(i,x,h,z);
+  const c=new THREE.Color();
+  if(h>720) c.set(0xf4f7fb); else if(h>520) c.set(0x8a8a83); else if(h>380) c.set(0x5d7a45); else c.set(0x4e8a3a);
+  c.offsetHSL(0,0,(Math.sin(x*0.3)*Math.cos(z*0.27))*0.03); col.push(c.r,c.g,c.b);
+}
+tg.setAttribute('color',new THREE.Float32BufferAttribute(col,3)); tg.computeVertexNormals();
+const terrain=new THREE.Mesh(tg,new THREE.MeshLambertMaterial({vertexColors:true})); terrain.receiveShadow=true; scene.add(terrain);
+
+// weg (lint)
+function ribbon(width,color,yOff){
+  const v=[],idx=[];
+  road.forEach((p,i)=>{ const n=road[Math.min(i+1,road.length-1)], q=road[Math.max(i-1,0)];
+    const dx=n.x-q.x, dz=n.z-q.z, L=Math.hypot(dx,dz)||1, nx=dz/L, nz=-dx/L;
+    v.push(p.x+nx*width,p.y+yOff,p.z+nz*width, p.x-nx*width,p.y+yOff,p.z-nz*width);
+    if(i){const a=(i-1)*2; idx.push(a,a+1,a+2, a+1,a+3,a+2);} });
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(v,3)); g.setIndex(idx); g.computeVertexNormals();
+  const m=new THREE.Mesh(g,new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide})); m.receiveShadow=true; scene.add(m);
+}
+ribbon(2.8,0x3b3d42,0.15); ribbon(0.06,0xffffff,0.18);
+
+// bomen (instanced)
+const treeN=3500, trunkG=new THREE.CylinderGeometry(0.25,0.35,2.5,5), crownG=new THREE.ConeGeometry(2.2,7,7);
+const trunks=new THREE.InstancedMesh(trunkG,new THREE.MeshLambertMaterial({color:0x5b3a1e}),treeN);
+const crowns=new THREE.InstancedMesh(crownG,new THREE.MeshLambertMaterial({color:0x1f5a2c}),treeN);
+crowns.castShadow=true; const M=new THREE.Matrix4(); let k=0;
+for(let tries=0;tries<40000&&k<treeN;tries++){
+  const x=(Math.random()-.5)*W*0.95, z=Z0+Math.random()*(Z1-Z0), h=terrainH(x,z);
+  if(Math.abs(x-roadX(z))<10||h>540) continue;
+  const s=0.7+Math.random()*0.8;
+  M.compose(new THREE.Vector3(x,h+1.25*s,z),new THREE.Quaternion(),new THREE.Vector3(s,s,s)); trunks.setMatrixAt(k,M);
+  M.compose(new THREE.Vector3(x,h+5.5*s,z),new THREE.Quaternion(),new THREE.Vector3(s,s,s)); crowns.setMatrixAt(k,M); k++;
+}
+trunks.count=crowns.count=k; scene.add(trunks,crowns);
+
+// besneeuwde toppen in de verte
+for(let i=0;i<14;i++){
+  const side=i%2?1:-1, x=side*(900+Math.random()*700), z=Math.random()*ZLEN*1.4, hgt=600+Math.random()*700;
+  const peak=new THREE.Mesh(new THREE.ConeGeometry(350+Math.random()*250,hgt,6),new THREE.MeshLambertMaterial({color:0x7d8794}));
+  peak.position.set(x,terrainRaw(x*0.3,z)+hgt/2-50,z); scene.add(peak);
+  const cap=new THREE.Mesh(new THREE.ConeGeometry(120,hgt*0.3,6),new THREE.MeshLambertMaterial({color:0xffffff}));
+  cap.position.set(x,peak.position.y+hgt*0.36,z); scene.add(cap);
+}
+// finishboog
+{ const e=roadAt(ROUTE_LEN-5), g=new THREE.Group(), red=new THREE.MeshLambertMaterial({color:0xe63946});
+  const p1=new THREE.Mesh(new THREE.BoxGeometry(0.5,6,0.5),red), p2=p1.clone(), top=new THREE.Mesh(new THREE.BoxGeometry(9,1.4,0.5),red);
+  p1.position.set(-4.3,3,0); p2.position.set(4.3,3,0); top.position.y=6.3; g.add(p1,p2,top);
+  g.position.set(e.x,e.y,e.z); g.rotation.y=e.dir; scene.add(g); }
+
+/* ---------------- RENNER ---------------- */
+function makeRider(jersey){
+  const g=new THREE.Group(), mat=c=>new THREE.MeshLambertMaterial({color:c});
+  const frame=mat(0x222222), skin=mat(0xf1c27d), shirt=mat(jersey), short=mat(0x111111);
+  const wheelG=new THREE.TorusGeometry(0.34,0.035,6,20);
+  const wf=new THREE.Mesh(wheelG,frame), wr=wf.clone(); wf.position.set(0,0.34,0.52); wr.position.set(0,0.34,-0.52);
+  wf.rotation.y=wr.rotation.y=Math.PI/2; g.add(wf,wr);
+  const tube=(a,b,r=0.03)=>{const d=new THREE.Vector3().subVectors(b,a), m=new THREE.Mesh(new THREE.CylinderGeometry(r,r,d.length(),6),frame);
+    m.position.copy(a).add(b).multiplyScalar(.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize()); g.add(m);};
+  const V=(x,y,z)=>new THREE.Vector3(x,y,z), crank=V(0,0.34,0), seat=V(0,0.9,-0.18), head=V(0,0.88,0.42);
+  tube(wr.position,crank); tube(crank,seat); tube(seat,head); tube(crank,head); tube(head,wf.position); tube(wr.position,seat);
+  const torso=new THREE.Mesh(new THREE.CapsuleGeometry(0.17,0.5,4,8),shirt); torso.position.set(0,1.18,0.08); torso.rotation.x=1.05; torso.castShadow=true; g.add(torso);
+  const hd=new THREE.Mesh(new THREE.SphereGeometry(0.13,12,10),skin); hd.position.set(0,1.4,0.42); g.add(hd);
+  const helm=new THREE.Mesh(new THREE.SphereGeometry(0.15,12,8,0,Math.PI*2,0,Math.PI/2),shirt); helm.position.copy(hd.position); g.add(helm);
+  [-1,1].forEach(s=>{const arm=new THREE.Mesh(new THREE.CapsuleGeometry(0.05,0.45,3,6),shirt); arm.position.set(0.17*s,1.12,0.36); arm.rotation.x=0.5; g.add(arm);});
+  const legs=[];
+  [-1,1].forEach((s,i)=>{ const thigh=new THREE.Mesh(new THREE.CapsuleGeometry(0.075,0.38,3,6),short), shin=new THREE.Mesh(new THREE.CapsuleGeometry(0.06,0.38,3,6),skin);
+    g.add(thigh,shin); legs.push({thigh,shin,s,ph:i*Math.PI}); });
+  g.userData={wf,wr,legs,crankAngle:0,seat,crank}; g.traverse(o=>o.castShadow=true); return g;
+}
+function animateRider(r,cadence,speed,dt){
+  const u=r.userData; u.crankAngle+=cadence/60*2*Math.PI*dt; const roll=speed/0.34*dt; u.wf.rotation.z-=roll; u.wr.rotation.z-=roll;
+  const hip=new THREE.Vector3(0,0.98,-0.14);
+  u.legs.forEach(l=>{ const a=u.crankAngle+l.ph, foot=new THREE.Vector3(0.12*l.s,0.34+0.17*Math.sin(a),0.17*Math.cos(a));
+    hip.x=0.1*l.s; const d=hip.distanceTo(foot), L=0.45, bend=Math.sqrt(Math.max(0,L*L-(d/2)**2));
+    const mid=hip.clone().add(foot).multiplyScalar(.5); mid.z+=bend;
+    const place=(m,a,b)=>{m.position.copy(a).add(b).multiplyScalar(.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),b.clone().sub(a).normalize());};
+    place(l.thigh,hip.clone(),mid); place(l.shin,mid,foot); });
+}
+const me=makeRider(0x1d4ed8); scene.add(me);
+
+/* ---------------- FYSICA ---------------- */
+const state={power:0,cadence:0,v:0,s:0,t:0,running:false,finished:false,simPower:200,mode:'none'};
+const g9=9.81, rho=1.2, CdA=0.32, Crr=0.004;
+function physics(dt){
+  const r=roadAt(state.s), m=(+document.getElementById('mass').value||75)+8, th=Math.atan(r.grade);
+  const v=Math.max(state.v,0.5);
+  const F = state.power/v - m*g9*(Math.sin(th)+Crr*Math.cos(th)) - 0.5*rho*CdA*state.v*state.v;
+  state.v=Math.max(0,state.v+F/m*dt); if(state.power<5&&state.v<0.3) state.v=0;
+  state.s+=state.v*dt; if(state.v>0.1||state.power>0) state.t+=dt;
+  if(state.s>=ROUTE_LEN&&!state.finished){ state.finished=true; showFinish(); }
+}
+
+/* ---------------- BLUETOOTH (FTMS) ---------------- */
+let cp=null, lastGradeSent=null, lastSendT=0;
+const statusEl=document.getElementById('status');
+async function connectTrainer(){
+  if(!navigator.bluetooth){ statusEl.innerHTML='❌ Deze browser kan geen Bluetooth. Gebruik <b>Google Chrome</b> of Edge.'; return; }
+  try{
+    const dev=await navigator.bluetooth.requestDevice({filters:[{services:[0x1826]},{services:[0x1818]},{namePrefix:'Tacx'}],optionalServices:[0x1826,0x1818]});
+    statusEl.textContent='Verbinden met '+dev.name+'…';
+    const srv=await dev.gatt.connect();
+    try{
+      const ftms=await srv.getPrimaryService(0x1826);
+      const ibd=await ftms.getCharacteristic(0x2AD2);
+      ibd.addEventListener('characteristicvaluechanged',e=>parseIBD(e.target.value)); await ibd.startNotifications();
+      cp=await ftms.getCharacteristic(0x2AD9);
+      try{ await cp.startNotifications(); }catch(_){}
+      await cp.writeValueWithResponse(new Uint8Array([0x00])); // request control
+      statusEl.innerHTML='✅ Verbonden met <b>'+dev.name+'</b> (FTMS).<br>Weerstand volgt de helling.';
+    }catch(e){
+      const cps=await srv.getPrimaryService(0x1818), ch=await cps.getCharacteristic(0x2A63);
+      ch.addEventListener('characteristicvaluechanged',e=>{state.power=e.target.value.getInt16(2,true);}); await ch.startNotifications();
+      statusEl.innerHTML='⚠️ Verbonden met '+dev.name+', maar alleen vermogen (geen weerstandssturing). Update de firmware via de Tacx Utility-app.';
+    }
+    state.mode='trainer'; state.running=true;
+    dev.addEventListener('gattserverdisconnected',()=>{statusEl.textContent='⚠️ Verbinding verbroken.'; cp=null; state.power=0;});
+  }catch(e){ statusEl.textContent='❌ '+e.message; }
+}
+function parseIBD(dv){
+  const f=dv.getUint16(0,true); let o=2;
+  if(!(f&1)) o+=2;              // inst. speed
+  if(f&2) o+=2;                 // avg speed
+  if(f&4){ state.cadence=dv.getUint16(o,true)/2; o+=2; }
+  if(f&8) o+=2;                 // avg cadence
+  if(f&16) o+=3;                // total distance
+  if(f&32) o+=2;                // resistance level
+  if(f&64){ state.power=dv.getInt16(o,true); o+=2; }
+}
+async function sendGrade(grade){
+  if(!cp) return; const diff=+document.getElementById('diff').value/100;
+  const g=Math.round(Math.max(-0.1,Math.min(0.2,grade*diff))*10000); // 0.01% eenheden
+  if(g===lastGradeSent) return; lastGradeSent=g;
+  const b=new DataView(new ArrayBuffer(7)); b.setUint8(0,0x11); b.setInt16(1,0,true); b.setInt16(3,g,true); b.setUint8(5,40); b.setUint8(6,51);
+  try{ await cp.writeValueWithResponse(b.buffer); }catch(_){ lastGradeSent=null; }
+}
+
+/* ---------------- UI ---------------- */
+document.getElementById('btnConnect').onclick=connectTrainer;
+document.getElementById('btnSim').onclick=()=>{ state.mode='sim'; state.running=true; statusEl.innerHTML='🧪 Testmodus: <kbd>↑</kbd>/<kbd>↓</kbd> = ±10 watt'; };
+document.getElementById('btnReset').onclick=()=>{ Object.assign(state,{s:0,v:0,t:0,finished:false}); document.getElementById('finish').style.display='none'; };
+document.getElementById('diff').oninput=e=>{ document.getElementById('diffVal').textContent=e.target.value; lastGradeSent=null; };
+addEventListener('keydown',e=>{ if(state.mode!=='sim')return; if(e.key==='ArrowUp')state.simPower+=10; if(e.key==='ArrowDown')state.simPower=Math.max(0,state.simPower-10); });
+const fmt=t=>{t=Math.floor(t); const h=Math.floor(t/3600),m=Math.floor(t/60)%60,s=t%60; return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s).padStart(2,'0');};
+function showFinish(){ const el=document.getElementById('finish'); el.style.display='flex';
+  el.innerHTML=`🏁 Top bereikt!<br>Col de la KTT<br><small>${(ROUTE_LEN/1000).toFixed(1)} km · ${Math.round(road.at(-1).y-road[0].y)} hm · ${fmt(state.t)}</small>`; }
+
+const pc=document.getElementById('profile'), px=pc.getContext('2d');
+function drawProfile(){
+  const w=pc.width=pc.clientWidth*devicePixelRatio, h=pc.height=pc.clientHeight*devicePixelRatio;
+  const minY=road[0].y, maxY=road.at(-1).y+20; px.clearRect(0,0,w,h);
+  px.beginPath(); px.moveTo(0,h);
+  road.forEach(p=>px.lineTo(p.s/ROUTE_LEN*w, h-(p.y-minY)/(maxY-minY)*(h*0.85)-4));
+  px.lineTo(w,h); px.fillStyle='rgba(255,209,102,.55)'; px.fill();
+  const x=state.s/ROUTE_LEN*w, cy=h-(roadAt(state.s).y-minY)/(maxY-minY)*(h*0.85)-4;
+  px.fillStyle='#e63946'; px.beginPath(); px.arc(x,cy,7*devicePixelRatio,0,7); px.fill();
+}
+
+/* ---------------- LOOP ---------------- */
+let last=performance.now(), camPos=new THREE.Vector3();
+function loop(now){
+  const dt=Math.min(0.1,(now-last)/1000); last=now;
+  if(state.mode==='sim'){ state.power=state.simPower; state.cadence=state.simPower>0?85+Math.min(10,state.simPower/40):0; }
+  if(state.running&&!state.finished) physics(dt);
+  const r=roadAt(state.s);
+  if(now-lastSendT>1000){ lastSendT=now; sendGrade(r.grade); }
+  me.position.set(r.x,r.y+0.05,r.z); me.rotation.y=r.dir; me.rotation.x=-Math.atan(r.grade);
+  animateRider(me,state.cadence,state.v,dt);
+  const bx=r.x-Math.sin(r.dir)*6, bz=r.z-Math.cos(r.dir)*6, tgt=new THREE.Vector3(bx,Math.max(r.y-6*r.grade,terrainH(bx,bz))+2.4,bz);
+  camPos.lerp(tgt,camPos.lengthSq()?0.08:1); cam.position.copy(camPos); cam.lookAt(r.x,r.y+1.3,r.z);
+  sun.position.set(r.x+150,r.y+300,r.z+100); sun.target.position.set(r.x,r.y,r.z);
+  document.getElementById('pw').textContent=Math.round(state.power);
+  document.getElementById('cad').textContent=Math.round(state.cadence);
+  document.getElementById('spd').textContent=(state.v*3.6).toFixed(1);
+  document.getElementById('gr').textContent=(r.grade*100).toFixed(1)+'%';
+  document.getElementById('dist').textContent=(state.s/1000).toFixed(2);
+  document.getElementById('ele').textContent=Math.round(BASE+r.y-road[0].y);
+  document.getElementById('tm').textContent=fmt(state.t);
+  drawProfile(); renderer.render(scene,cam); requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+if(window.ktt){ const pk=document.getElementById('picker'), pl=document.getElementById('plist');
+  document.getElementById('btnConnect').addEventListener('click',()=>{pk.style.display='flex';},true);
+  window.ktt.onDevices(list=>{ if(pk.style.display!=='flex')return; pl.innerHTML=''; list.forEach(d=>{const b=document.createElement('button'); b.textContent=d.name;
+    b.onclick=()=>{pk.style.display='none'; window.ktt.pick(d.id);}; pl.appendChild(b);}); if(!list.length) pl.textContent='Zoeken…'; });
+  document.getElementById('pcancel').onclick=()=>{pk.style.display='none'; window.ktt.pick('');}; }
+addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight); cam.aspect=innerWidth/innerHeight; cam.updateProjectionMatrix();});
+</script>
+</body>
+</html>
